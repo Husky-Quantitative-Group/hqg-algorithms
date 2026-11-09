@@ -1,0 +1,121 @@
+name: Build, test, publish
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: write
+
+env:
+  PACKAGE_NAME: hqg-algorithms
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e . pytest
+
+      - name: Run tests
+        run: make test
+
+  version:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.semver.outputs.semver }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Determine bump type from PR labels
+        id: bump
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          if jq -e 'index("breaking")' <<< "$LABELS" >/dev/null; then
+            echo "type=major" >> "$GITHUB_OUTPUT"
+          elif jq -e 'index("feature")' <<< "$LABELS" >/dev/null; then
+            echo "type=minor" >> "$GITHUB_OUTPUT"
+          else
+            echo "type=patch" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute next semver
+        id: semver
+        env:
+          BUMP: ${{ steps.bump.outputs.type }}
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo "v0.0.0")
+          last="${last#v}"
+          last="${last%%-*}"   # tolerate a -<hash> suffix if one ever appears
+          IFS=. read -r major minor patch <<< "$last"
+          case "$BUMP" in
+            major) major=$((major+1)); minor=0; patch=0 ;;
+            minor) minor=$((minor+1)); patch=0 ;;
+            patch) patch=$((patch+1)) ;;
+          esac
+          echo "semver=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Write the release version into pyproject.toml
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          p = pathlib.Path("pyproject.toml")
+          s = p.read_text()
+          s, n = re.subn(r'(?m)^version = ".*"$', f'version = "{os.environ["VERSION"]}"', s, count=1)
+          assert n == 1, "did not find exactly one version line in pyproject.toml"
+          p.write_text(s)
+          PY
+
+      - name: Refuse to reuse a version already on PyPI
+        run: |
+          if curl -sf "https://pypi.org/pypi/${PACKAGE_NAME}/${VERSION}/json" >/dev/null; then
+            echo "Version ${VERSION} is already on PyPI and uploads are immutable. Reconcile the git tags." >&2
+            exit 1
+          fi
+
+      - name: Build sdist and wheel
+        run: |
+          pip install build
+          python -m build
+
+      - name: Upload dist
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
