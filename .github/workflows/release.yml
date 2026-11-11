@@ -124,3 +124,26 @@ jobs:
           git tag "v${VERSION}"
           git push origin HEAD:main
           git push origin "v${VERSION}"
+
+  notify-hqg-deployment:
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/create-github-app-token@v1
+        id: app-token
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: Husky-Quantitative-Group
+          repositories: hqg-deployment
+
+      - name: Tell hqg-deployment a new version is ready
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh api repos/Husky-Quantitative-Group/hqg-deployment/dispatches \
+            -f event_type=library-released \
+            -F "client_payload[library]=${PACKAGE_NAME}" \
+            -F "client_payload[version]=${VERSION}"
