@@ -6,7 +6,7 @@ on:
     branches: [main]
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   PACKAGE_NAME: hqg-algorithms
@@ -35,17 +35,26 @@ jobs:
       - name: Run tests
         run: make test
 
-  version:
+  release:
     needs: test
     runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: write
+      id-token: write
     outputs:
       version: ${{ steps.semver.outputs.semver }}
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          ref: main
           fetch-depth: 0
           fetch-tags: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
 
       - name: Determine bump type from PR labels
         id: bump
@@ -66,30 +75,21 @@ jobs:
           BUMP: ${{ steps.bump.outputs.type }}
         run: |
           last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo "v0.0.0")
-          last="${last#v}"
-          last="${last%%-*}"   # tolerate a -<hash> suffix if one ever appears
-          IFS=. read -r major minor patch <<< "$last"
+          IFS=. read -r major minor patch <<< "${last#v}"
           case "$BUMP" in
             major) major=$((major+1)); minor=0; patch=0 ;;
             minor) minor=$((minor+1)); patch=0 ;;
             patch) patch=$((patch+1)) ;;
           esac
           echo "semver=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$major.$minor.$patch" >> "$GITHUB_ENV"
 
-  build:
-    needs: version
-    runs-on: ubuntu-latest
-    env:
-      VERSION: ${{ needs.version.outputs.version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.pull_request.merge_commit_sha }}
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
+      - name: Refuse to reuse a version already on PyPI
+        run: |
+          if curl -sf "https://pypi.org/pypi/${PACKAGE_NAME}/${VERSION}/json" >/dev/null; then
+            echo "Version ${VERSION} is already on PyPI and uploads are immutable. Reconcile the git tags." >&2
+            exit 1
+          fi
 
       - name: Write the release version into pyproject.toml
         run: |
@@ -102,20 +102,25 @@ jobs:
           p.write_text(s)
           PY
 
-      - name: Refuse to reuse a version already on PyPI
-        run: |
-          if curl -sf "https://pypi.org/pypi/${PACKAGE_NAME}/${VERSION}/json" >/dev/null; then
-            echo "Version ${VERSION} is already on PyPI and uploads are immutable. Reconcile the git tags." >&2
-            exit 1
-          fi
-
       - name: Build sdist and wheel
         run: |
           pip install build
           python -m build
 
-      - name: Upload dist
-        uses: actions/upload-artifact@v4
-        with:
-          name: dist
-          path: dist/
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+      - name: Commit the release version and tag it
+        run: |
+          git config user.name  "hqg-algorithms-bot"
+          git config user.email "hqg-algorithms-bot@users.noreply.github.com"
+          git add pyproject.toml
+
+          if git diff --cached --quiet; then
+            echo "pyproject.toml already at ${VERSION}, nothing to commit"
+          else
+            git commit -m "chore: release v${VERSION}"
+          fi
+          git tag "v${VERSION}"
+          git push origin HEAD:main
+          git push origin "v${VERSION}"
