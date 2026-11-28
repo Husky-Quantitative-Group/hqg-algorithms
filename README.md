@@ -209,6 +209,22 @@ class MacroGatedAllocation(Strategy):
             return TargetWeights({"SPY": 0.7, "IEF": 0.3})  # growing
         return TargetWeights({"SPY": 0.3, "IEF": 0.7})      # contracting
 ```
+## Releases
+
+Merging a PR into `main` releases the package automatically:
+1. `require-bump-label` requires the PR to carry exactly one label.
+2. `release.yml` runs `make test`, publishes `X.Y.Z` to PyPI, and commits the version into `pyproject.toml`. Each release also gets a git tag `vX.Y.Z`.
+3. It sends `library-released` to `hqg-deployment`.
+
+Version bump from the label:
+- `breaking`: major (X)
+- `feature`: minor (Y)
+- any other single label: patch (Z)
+
+## Tests
+
+`make test` runs `pytest tests`. Add test files under `tests/`.
+
 ## Additional docs
 
 - Publishing workflow and release checklist: [`docs/publishing.md`](docs/publishing.md)
