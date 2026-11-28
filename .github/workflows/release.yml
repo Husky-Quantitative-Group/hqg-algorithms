@@ -1,0 +1,148 @@
+name: Build, test, publish
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  PACKAGE_NAME: hqg-algorithms
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  test:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -e . pytest
+
+      - name: Run tests
+        run: make test
+
+  release:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    outputs:
+      version: ${{ steps.semver.outputs.semver }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          fetch-tags: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+
+      - name: Determine bump type from PR labels
+        id: bump
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          if jq -e 'index("breaking")' <<< "$LABELS" >/dev/null; then
+            echo "type=major" >> "$GITHUB_OUTPUT"
+          elif jq -e 'index("feature")' <<< "$LABELS" >/dev/null; then
+            echo "type=minor" >> "$GITHUB_OUTPUT"
+          else
+            echo "type=patch" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Compute next semver
+        id: semver
+        env:
+          BUMP: ${{ steps.bump.outputs.type }}
+        run: |
+          last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || echo "v0.0.0")
+          IFS=. read -r major minor patch <<< "${last#v}"
+          case "$BUMP" in
+            major) major=$((major+1)); minor=0; patch=0 ;;
+            minor) minor=$((minor+1)); patch=0 ;;
+            patch) patch=$((patch+1)) ;;
+          esac
+          echo "semver=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$major.$minor.$patch" >> "$GITHUB_ENV"
+
+      - name: Refuse to reuse a version already on PyPI
+        run: |
+          if curl -sf "https://pypi.org/pypi/${PACKAGE_NAME}/${VERSION}/json" >/dev/null; then
+            echo "Version ${VERSION} is already on PyPI and uploads are immutable. Reconcile the git tags." >&2
+            exit 1
+          fi
+
+      - name: Write the release version into pyproject.toml
+        run: |
+          python - <<'PY'
+          import os, pathlib, re
+          p = pathlib.Path("pyproject.toml")
+          s = p.read_text()
+          s, n = re.subn(r'(?m)^version = ".*"$', f'version = "{os.environ["VERSION"]}"', s, count=1)
+          assert n == 1, "did not find exactly one version line in pyproject.toml"
+          p.write_text(s)
+          PY
+
+      - name: Build sdist and wheel
+        run: |
+          pip install build
+          python -m build
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+
+      - name: Commit the release version and tag it
+        run: |
+          git config user.name  "hqg-algorithms-bot"
+          git config user.email "hqg-algorithms-bot@users.noreply.github.com"
+          git add pyproject.toml
+
+          if git diff --cached --quiet; then
+            echo "pyproject.toml already at ${VERSION}, nothing to commit"
+          else
+            git commit -m "chore: release v${VERSION}"
+          fi
+          git tag "v${VERSION}"
+          git push origin HEAD:main
+          git push origin "v${VERSION}"
+
+  notify-hqg-deployment:
+    needs: release
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ needs.release.outputs.version }}
+    steps:
+      - uses: actions/create-github-app-token@v1
+        id: app-token
+        with:
+          app-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: Husky-Quantitative-Group
+          repositories: hqg-deployment
+
+      - name: Tell hqg-deployment a new version is ready
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+        run: |
+          gh api repos/Husky-Quantitative-Group/hqg-deployment/dispatches \
+            -f event_type=library-released \
+            -F "client_payload[library]=${PACKAGE_NAME}" \
+            -F "client_payload[version]=${VERSION}"

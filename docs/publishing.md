@@ -11,35 +11,21 @@ Test in python shell:
 from hqg_algorithms import Strategy
 ```
 
-## Publish to PyPI
-### 1. Get API key for hqg-algorithms package
+## Releases are automated
 
-You can create one of these in your account settings if you are a maintainer of the package.
+Merging a PR into `main` publishes to PyPI automatically. See
+[Releases](../README.md#releases) in the README for the label rules.
 
-### 2. Build the package (in project root):
-```shell
-pip install build
-python3 -m build
-```
+The pipeline does this:
+1. runs `make test`
+2. works out the next version from the last `v*` git tag plus the PR's label
+3. checks that version isn't already on PyPI, since uploads can never be reused
+4. writes the version into `pyproject.toml`
+5. builds the sdist and wheel
+6. uploads them to PyPI
+7. commits the version bump and pushes a `vX.Y.Z` tag
 
-This creates:
-```
-dist/
-├── hqg_algorithms-0.1.0.tar.gz
-└── hqg_algorithms-0.1.0-py3-none-any.whl
-```
+**`version` in `pyproject.toml` is CI-managed. Do not edit it by hand** — the pipeline
+overwrites it on every release, and the git tag is what decides the next number.
 
-### 3. Upload to PyPI with twine:
-```shell
-pip install twine
-twine upload dist/* 
-```
-
-When prompted, use:
-```shell
-username: __token__
-password: pypi-<your-token>
-```
-
-### 4. Verify:
-Visit [https://pypi.org/project/hqg-algorithms/](https://pypi.org/project/hqg-algorithms/)
+Verify a release at [https://pypi.org/project/hqg-algorithms/](https://pypi.org/project/hqg-algorithms/)
